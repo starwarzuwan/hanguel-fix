@@ -181,4 +181,40 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     await clock.advance(130)
     expect(box).toBe('/usage ')
   })
+
+  test('잠깐 멈추면 저절로 바뀌고, 이어 쳐도 이어진다', async ($, on) => {
+    let box = '/'
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+    on('prompt.fill', (_, e) => {
+      box = e.text
+      return { isFilled: true }
+    })
+    await $.ui.mount(BAND)
+    const edit = ($.prompt as unknown as Typed).edit
+    const type = async (text: string, ms: number) => {
+      box = '/'
+      await edit(typing(box))
+      box = text
+      await clock.advance(ms)
+      return box
+    }
+
+    expect(await type('/ㅕㄴ', 500)).toBe('/ㅕㄴ') // 아직 치는 중
+    expect(await type('/ㅕㄴ', 1000)).toBe('/usage')
+
+    box += 'ㅁㅎㄷ' // 바뀐 뒤 이어 쳤다
+    await clock.advance(1000)
+    expect(box).toBe('/usage')
+    box += 'ㄷ' // 조합하던 글자가 한 번 더 남았다
+    await clock.advance(1000)
+    expect(box).toBe('/usage')
+
+    expect(await type('/칟ㅁㄱ', 1000)).toBe('/clear')
+    for (const text of ['/칟', '/ㅕ', '/파일', '/챙ㄷ-ㄱ댶ㄷㅈ', '/ㅕㄴ 알려줘', '/usage']) {
+      expect(await type(text, 1000)).toBe(text)
+    }
+  })
 })

@@ -8,6 +8,8 @@ import { findCommands } from './match'
 const MAX_ROWS = 5
 const POLL_MS = 120
 const IDLE_MS = 60_000
+/** 이만큼 입력을 멈추면 맨 위 추천으로 바꿔 둔다. */
+const PAUSE_MS = 600
 
 const matches = atom({ plugin: 'hanguel-fix', key: 'matches' } as const, [] as Match[])
 
@@ -19,6 +21,19 @@ let watcher: Timer | undefined
 let isReading = false
 let lastText = ''
 let idleMs = 0
+/** 저절로 바꾼 명령어와, 그 전에 한글로 친 글. */
+let swapped: { word: string; name: string } | undefined
+
+/** 저절로 바뀐 뒤 이어 친 한글(`/usageㅁㅎㄷ`)을 처음부터 친 것(`ㅕㄴㅁㅎㄷ`)으로 되돌려 읽는다. */
+const restore = (word: string): string => {
+  if (swapped === undefined || !word.startsWith(swapped.name)) return word
+
+  const more = word.slice(swapped.name.length)
+  if (!hasHangul(more)) return word
+
+  // 조합하던 마지막 글자가 바뀐 글 뒤에 한 번 더 남을 수 있다.
+  return swapped.word.endsWith(more) ? swapped.word : swapped.word + more
+}
 
 const show = async ($: EngineInterface, rows: Match[]) => {
   if (rows.length === 0 && !isShowing) return
@@ -33,7 +48,7 @@ const suggest = async ($: EngineInterface, text: string) => {
 
   if (word === undefined || !hasHangul(word)) return show($, [])
 
-  const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
+  const { commands } = findCommands(toKeys(restore(word)), await $.command.list(), MAX_ROWS)
   // 그 사이 더 입력했으면 늦게 온 결과는 버린다.
   if (turn !== latest) return
 
@@ -48,10 +63,37 @@ const pick = async ($: EngineInterface, text: string): Promise<string | undefine
   const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
   if (!isApp || word === undefined || !hasHangul(word)) return undefined
 
-  const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
+  const { commands } = findCommands(toKeys(restore(word)), await $.command.list(), MAX_ROWS)
   const name = commands[(Number(key) || 1) - 1]?.name
 
   return name === undefined ? undefined : `/${name} `
+}
+
+/**
+ * 잠깐 멈추면 맨 위 추천으로 바꿔 둔다. 그래야 Enter를 눌렀을 때 앱이 영어로 친 명령어로
+ * 받는다. 오타로 짐작한 것과, 덜 친 `/clear`(대화를 비운다)는 저절로 바꾸지 않는다.
+ */
+const swap = async ($: EngineInterface, text: string) => {
+  const word = /^\/(\S+)$/.exec(text)?.[1]
+  if (word === undefined || !hasHangul(word)) return
+
+  const original = restore(word)
+  const typed = toKeys(original)
+  if (typed.length < 2) return
+
+  const { commands, isGuess } = findCommands(typed, await $.command.list(), 1)
+  const name = commands[0]?.name
+  if (name === undefined || isGuess || (name === 'clear' && typed !== 'clear')) return
+
+  // 그 사이 더 쳤거나 보냈으면 건드리지 않는다.
+  const now = await $.prompt.read()
+  if (watcher === undefined || now.text !== text) return
+
+  latest++
+  swapped = { word: original, name }
+  lastText = `/${name}`
+  await show($, [])
+  await $.prompt.fill({ text: lastText })
 }
 
 const stopWatching = () => {
@@ -71,6 +113,7 @@ const poll = async ($: EngineInterface) => {
     if (text === lastText) {
       idleMs += POLL_MS
       if (idleMs >= IDLE_MS) stopWatching()
+      if (idleMs === PAUSE_MS) await swap($, text)
       return
     }
 
@@ -96,6 +139,7 @@ const poll = async ($: EngineInterface) => {
  * 들어오면, 지워지거나 보낼 때까지만 입력창을 직접 읽는다.
  */
 const watch = ($: EngineInterface, text: string) => {
+  if (swapped !== undefined && !text.startsWith(`/${swapped.name}`)) swapped = undefined
   lastText = text
   idleMs = 0
 
@@ -192,7 +236,7 @@ export const register: Register = on => {
 
     if (word === undefined || !hasHangul(word) || e.command || e.attachments?.length) return next(e)
 
-    const typed = toKeys(word)
+    const typed = toKeys(restore(word))
     const { commands, isGuess } = findCommands(typed, await $.command.list(), 1)
     const name = commands[0]?.name
     const args = rest.trim()
