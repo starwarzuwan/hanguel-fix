@@ -13,8 +13,6 @@ const PAUSE_MS = 600
 
 const matches = atom({ plugin: 'hanguel-fix', key: 'matches' } as const, [] as Match[])
 
-/** 입력창을 앱이 그리는지(데스크톱). 터미널은 자체 목록과 방향키가 그대로 된다. */
-let isApp = false
 let latest = 0
 let isShowing = false
 let watcher: Timer | undefined
@@ -25,6 +23,13 @@ let idleMs = 0
 let refused = ''
 /** 저절로 바꾼 명령어와, 그 전에 한글로 친 글. */
 let swapped: { word: string; name: string } | undefined
+
+/**
+ * 입력창을 앱이 그리는지(데스크톱). 터미널은 자체 목록과 방향키가 그대로 된다. 변수에 적어 두면
+ * 플러그인이 새로 로드될 때 지워져, 앱이 다시 그릴 때까지 추천이 뜨지 않는다. 그래서 매번 묻는다.
+ */
+const isInApp = async ($: EngineInterface): Promise<boolean> =>
+  (await $.session.surfaces()).some(surface => surface !== 'terminal')
 
 /** 저절로 바뀐 뒤 이어 친 한글(`/usage-ㅊㄱ`)을 처음부터 친 것(`ㅕㄴㅁㅎㄷ-ㅊㄱ`)으로 되돌려 읽는다. */
 const restore = (word: string): string => {
@@ -63,7 +68,7 @@ const suggest = async ($: EngineInterface, text: string) => {
  */
 const pick = async ($: EngineInterface, text: string): Promise<string | undefined> => {
   const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
-  if (!isApp || word === undefined || !hasHangul(word)) return undefined
+  if (word === undefined || !hasHangul(word) || !(await isInApp($))) return undefined
 
   const { commands } = findCommands(toKeys(restore(word)), await $.command.list(), MAX_ROWS)
   const name = commands[(Number(key) || 1) - 1]?.name
@@ -141,12 +146,12 @@ const poll = async ($: EngineInterface) => {
  * 앱은 한글을 조합하는 동안 `prompt.edit`를 보내지 않는다. 그래서 맨 앞에 `/`가
  * 들어오면, 지워지거나 보낼 때까지만 입력창을 직접 읽는다.
  */
-const watch = ($: EngineInterface, text: string) => {
+const watch = async ($: EngineInterface, text: string) => {
   if (swapped !== undefined && !text.startsWith(`/${swapped.name}`)) swapped = undefined
   lastText = text
   idleMs = 0
 
-  if (!isApp || !text.startsWith('/')) return stopWatching()
+  if (!text.startsWith('/') || !(await isInApp($))) return stopWatching()
 
   watcher ??= $.clock.every(POLL_MS, () => {
     void poll($)
@@ -166,19 +171,19 @@ export const register: Register = on => {
     const picked = await pick($, box.text)
     if (picked !== undefined) {
       await hide($)
-      watch($, box.text)
+      await watch($, box.text)
 
       return { text: picked, cursor: picked.length }
     }
 
-    watch($, box.text)
+    await watch($, box.text)
     void suggest($, box.text)
 
     return box
   })
 
-  on('prompt.change', ($, e, next) => {
-    watch($, e.text)
+  on('prompt.change', async ($, e, next) => {
+    await watch($, e.text)
     void suggest($, e.text)
 
     return next(e)
@@ -186,7 +191,6 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.surface === 'terminal') return next(e)
-    isApp = true
 
     const rows = await read($, matches)
     if (rows.length === 0 || e.props.hasSurvey) return next(e)

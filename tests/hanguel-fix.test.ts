@@ -110,6 +110,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     let reads = 0
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.read', () => {
       reads++
@@ -138,10 +139,26 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     expect(reads).toBe(before)
   })
 
+  test('플러그인이 새로 로드돼 앱이 아직 추천 칸을 그리지 않았어도 뜬다', async ($, on) => {
+    let box = '/'
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+    await ($.prompt as unknown as Typed).edit(typing(box))
+
+    box = '/ㅕㄴㅁ'
+    await clock.advance(130)
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ key: 'usage' })).toBeDefined()
+  })
+
   test('누르거나 번호를 붙이면 그 명령어가 채워진다', async ($, on) => {
     let filled = ''
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.fill', (_, e) => {
       filled = e.text
@@ -169,6 +186,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     let box = '/'
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
     on('prompt.fill', (_, e) => {
@@ -187,6 +205,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     let box = '/'
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
     on('prompt.fill', (_, e) => {
@@ -223,6 +242,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     let box = '/'
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
     on('prompt.fill', (_, e) => {
@@ -250,6 +270,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     let isFilled = true
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
     on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
     on('prompt.change', (_, e) => ({ text: e.text }))
     on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
