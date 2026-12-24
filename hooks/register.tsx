@@ -40,6 +40,20 @@ const suggest = async ($: EngineInterface, text: string) => {
   await show($, commands.map(({ name, description }) => ({ name, description })))
 }
 
+/**
+ * 스페이스(`/ㅕㄴ `)는 맨 위 추천을, 숫자(`/ㅕㄴ2`)는 그 번호를 고른다. 보내기 전에
+ * 입력창의 글을 바꿔 두면, 앱이 영어로 친 명령어와 똑같이 처리한다.
+ */
+const pick = async ($: EngineInterface, text: string): Promise<string | undefined> => {
+  const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
+  if (!isApp || word === undefined || !hasHangul(word)) return undefined
+
+  const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
+  const name = commands[(Number(key) || 1) - 1]?.name
+
+  return name === undefined ? undefined : `/${name} `
+}
+
 const stopWatching = () => {
   watcher?.cancel()
   watcher = undefined
@@ -63,6 +77,14 @@ const poll = async ($: EngineInterface) => {
     lastText = text
     idleMs = 0
     if (!text.startsWith('/')) stopWatching()
+
+    const picked = await pick($, text)
+    if (picked !== undefined && watcher !== undefined) {
+      await hide($)
+      await $.prompt.fill({ text: picked })
+      return
+    }
+
     await suggest($, text)
   } finally {
     isReading = false
@@ -94,18 +116,11 @@ export const register: Register = on => {
   on('prompt.edit', async ($, e, next) => {
     const box = await next(e)
 
-    // `/ㅕㄴ2`처럼 뒤에 붙인 숫자는 추천 목록에서 그 번호를 고른다.
-    const [, word, digit] = /^\/(\S*\D)([1-9])$/.exec(box.text) ?? []
-    if (isApp && word !== undefined && hasHangul(word)) {
-      const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
-      const picked = commands[Number(digit) - 1]
+    const picked = await pick($, box.text)
+    if (picked !== undefined) {
+      await hide($)
 
-      if (picked !== undefined) {
-        const text = `/${picked.name}`
-        await hide($)
-
-        return { text, cursor: text.length }
-      }
+      return { text: picked, cursor: picked.length }
     }
 
     watch($, box.text)
@@ -135,7 +150,7 @@ export const register: Register = on => {
         {rows.map(({ name, description }, index) => (
           <Box key={`row-${name}`} gap="sm">
             <Text dimColor={index > 0} bold={index === 0}>
-              {index === 0 ? 'Enter' : String(index + 1)}
+              {index === 0 ? '스페이스' : String(index + 1)}
             </Text>
             <Button
               key={name}
@@ -205,6 +220,6 @@ export const register: Register = on => {
       }
     })
 
-    return { drop: `${text} 실행` }
+    return { drop: `정상이에요. ${text} 로 바꿔 실행했어요.` }
   })
 }

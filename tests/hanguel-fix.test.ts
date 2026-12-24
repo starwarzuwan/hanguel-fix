@@ -155,8 +155,30 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     expect(filled).toBe('/usage')
     expect(await ui.find({ key: 'usage' })).toBeUndefined()
 
-    expect((await edit(typing('/ㅕㄴ2'))).text).toBe('/usage-credits')
+    expect((await edit(typing('/ㅕㄴ2'))).text).toBe('/usage-credits ')
+    expect((await edit(typing('/ㅕㄴ '))).text).toBe('/usage ')
+    expect((await edit(typing('/파일 '))).text).toBe('/파일 ')
+    expect((await edit(typing('오늘 /ㅕㄴ '))).text).toBe('오늘 /ㅕㄴ ')
+    expect((await edit(typing('/usage '))).text).toBe('/usage ')
     expect((await edit(typing('/ㅕㄴ9'))).text).toBe('/ㅕㄴ9')
     await clock.settle()
+  })
+
+  test('앱이 스페이스를 알리지 않아도 읽어서 바꾼다', async ($, on) => {
+    let box = '/'
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+    on('prompt.fill', (_, e) => {
+      box = e.text
+      return { isFilled: true }
+    })
+    await $.ui.mount(BAND)
+    await ($.prompt as unknown as Typed).edit(typing(box))
+
+    box = '/ㅕㄴ '
+    await clock.advance(130)
+    expect(box).toBe('/usage ')
   })
 })
