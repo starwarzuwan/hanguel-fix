@@ -21,6 +21,8 @@ let watcher: Timer | undefined
 let isReading = false
 let lastText = ''
 let idleMs = 0
+/** 앱이 채우기를 거절한 글. 같은 글로 되풀이하지 않는다. */
+let refused = ''
 /** 저절로 바꾼 명령어와, 그 전에 한글로 친 글. */
 let swapped: { word: string; name: string } | undefined
 
@@ -110,6 +112,17 @@ const poll = async ($: EngineInterface) => {
     // 읽는 사이에 보냈거나 골랐으면 그만둔다.
     if (watcher === undefined) return
 
+    // `prompt.edit`에서 바꾼 글을 앱이 쓰지 않았을 수 있어, 이미 본 글이어도 다시 본다.
+    if (text !== refused) refused = ''
+    const picked = text === refused ? undefined : await pick($, text)
+    if (picked !== undefined) {
+      if (watcher === undefined) return
+      await hide($)
+      const { isFilled } = await $.prompt.fill({ text: picked })
+      if (!isFilled) refused = text
+      return
+    }
+
     if (text === lastText) {
       idleMs += POLL_MS
       if (idleMs >= IDLE_MS) stopWatching()
@@ -120,13 +133,6 @@ const poll = async ($: EngineInterface) => {
     lastText = text
     idleMs = 0
     if (!text.startsWith('/')) stopWatching()
-
-    const picked = await pick($, text)
-    if (picked !== undefined && watcher !== undefined) {
-      await hide($)
-      await $.prompt.fill({ text: picked })
-      return
-    }
 
     await suggest($, text)
   } finally {
@@ -163,6 +169,7 @@ export const register: Register = on => {
     const picked = await pick($, box.text)
     if (picked !== undefined) {
       await hide($)
+      watch($, box.text)
 
       return { text: picked, cursor: picked.length }
     }

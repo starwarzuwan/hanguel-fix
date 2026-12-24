@@ -11,6 +11,7 @@ const COMMANDS = ['clear', 'usage-credits', 'usage', 'code-review', 'compact', '
 // 테스트용 `$` 타입에는 autocomplete와 edit가 빠져 있다(실행은 된다).
 type Row = { text: string }
 type Typed = {
+  change: (e: object) => Promise<unknown>
   edit: (e: object) => Promise<{ text: string; cursor: number }>
   autocomplete: (e: { text: string; cursor: number; token: string; start: number }) => Promise<{ suggestions: Row[] }>
 }
@@ -216,5 +217,41 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     for (const text of ['/칟', '/ㅕ', '/파일', '/챙ㄷ-ㄱ댶ㄷㅈ', '/ㅕㄴ 알려줘', '/usage']) {
       expect(await type(text, 1000)).toBe(text)
     }
+  })
+
+  test('앱이 바꾼 글을 무시하고 change로 알려도 스페이스가 먹는다', async ($, on) => {
+    let box = '/칟 '
+    let fills = 0
+    let isFilled = true
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.change', (_, e) => ({ text: e.text }))
+    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+    on('prompt.fill', (_, e) => {
+      fills++
+      if (isFilled) box = e.text
+      return { isFilled }
+    })
+    await $.ui.mount(BAND)
+    const { edit, change } = $.prompt as unknown as Typed
+    const changed = () => change({ text: box, cursor: box.length, origin: { kind: 'engine' } })
+
+    await edit(typing(box)) // 돌려준 글을 앱이 쓰지 않았다
+    await clock.advance(130)
+    expect(box).toBe('/clear ')
+
+    box = '/칟 '
+    await changed()
+    await clock.advance(130)
+    expect(box).toBe('/clear ')
+
+    // 채우기를 거절당하면 되풀이하지 않는다
+    isFilled = false
+    fills = 0
+    box = '/ㅕㄴ '
+    await changed()
+    await clock.advance(2000)
+    expect(fills).toBe(1)
   })
 })
