@@ -14,7 +14,7 @@ const MAX_KEYS = 8
 
 /**
  * 스킬 폴더 이름. 엔진이 한글을 `-`로 바꿔 별명으로 쓰므로, 한글로 두면 `ㅊ·clear`와 `치·clear`가
- * 겹쳐 하나가 사라진다.
+ * 겹쳐 하나가 사라진다. 앱은 이름에 한글이 있으면 고를 때 이 별명을 대신 입력창에 넣는다.
  */
 const folderOf = (tail: string, label: string): string => {
   let hash = 0x811c9dc5
@@ -44,14 +44,14 @@ export const twinsOf = (commands: readonly CommandInfo[]): Twin[] => {
   })
 }
 
-/** 지금까지 친 글로 시작하는 항목을 명령어마다 하나씩, 앱이 늘어놓는 순서(짧은 것부터, 같으면 폴더 순)대로. */
+/** 지금까지 친 글로 시작하는 항목을 명령어마다 하나씩, 앱이 늘어놓는 순서(짧은 것부터, 같으면 이름순)대로. */
 export const matchTwins = (typed: string, twins: readonly Twin[]): Twin[] => {
   const found = new Map<string, Twin>()
   for (const twin of twins) {
     if (!found.has(twin.name) && twin.label.startsWith(typed)) found.set(twin.name, twin)
   }
 
-  return [...found.values()].sort((a, b) => a.label.length - b.label.length || (a.folder < b.folder ? -1 : 1))
+  return [...found.values()].sort((a, b) => a.label.length - b.label.length || a.label.localeCompare(b.label))
 }
 
 /** 모델에는 보이지 않는 스킬(`disable-model-invocation`)이라 토큰을 쓰지 않는다. */
@@ -61,5 +61,5 @@ description: ${JSON.stringify(`/${name}`)}
 disable-model-invocation: true
 ---
 
-hanguel-fix가 /${name} 로 바꿔야 할 항목이 그대로 전달됐습니다. /${name} 를 입력해 달라고만 답하세요.
+hanguel-fix가 /${name} 로 바꾸지 못하고 그대로 전달한 항목입니다. /${name} 를 직접 입력해 달라고 알려 주세요.
 `

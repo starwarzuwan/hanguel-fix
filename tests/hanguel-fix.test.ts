@@ -41,6 +41,11 @@ describe('한글 조합', () => {
     expect(new Set(folders).size).toBe(folders.length)
   })
 
+  test('길이가 같으면 앱처럼 이름순으로 늘어놓는다', () => {
+    const commands = ['ultrareview', 'usage-bars', 'usage'].map(name => ({ name, description: '', source: 'user' as const }))
+    expect(matchTwins('ㅕ', twinsOf(commands)).map(({ name }) => name)).toEqual(['usage', 'usage-bars', 'ultrareview'])
+  })
+
   test('이름을 치는 동안 언제나 그 명령어가 하나만 잡힌다', () => {
     for (const { name } of COMMANDS) {
       const tail = name.slice(name.indexOf(':') + 1)
@@ -314,6 +319,7 @@ describe('데스크톱 앱: 앱의 / 목록', () => {
     source: 'plugin' as const,
     plugin: 'hanguel-fix',
   })
+  const folderOfUsage = twinsOf(COMMANDS).find(({ label }) => label === 'ㅕㄴㅁㅎㄷ·usage')?.folder ?? ''
   const LOADED = [...COMMANDS, ...twinsOf(COMMANDS).map(({ label }) => own(label))]
   const typing = (text: string) =>
     ({ origin: { kind: 'composer' }, text: '', cursor: 0, start: 0, end: 0, inputText: text }) as const
@@ -378,10 +384,13 @@ describe('데스크톱 앱: 앱의 / 목록', () => {
   test('목록에서 고르면 진짜 명령어로 바뀐다', async ($, on) => {
     const { app, clock, visible, type } = await open($, on)
 
-    await type('/ㅕ')
-    app.box = '/hanguel-fix:ㅕㄴㅁㅎㄷ·usage ' // 앱이 Enter를 받아 넣은 글
-    await clock.advance(100)
-    expect(app.box).toBe('/usage ')
+    // 앱은 이름에 한글이 있으면 영문 별명(폴더 이름)을 대신 넣는다. 한글 이름이 와도 바꾼다.
+    for (const inserted of [folderOfUsage, 'ㅕㄴㅁㅎㄷ·usage']) {
+      await type('/ㅕ')
+      app.box = `/hanguel-fix:${inserted} `
+      await clock.advance(100)
+      expect(app.box).toBe('/usage ')
+    }
     await clock.advance(1000)
     expect(await visible()).toEqual([])
 
@@ -429,9 +438,13 @@ describe('데스크톱 앱: 앱의 / 목록', () => {
       sent = e.text
       return { text: e.text }
     })
-    const text = '/hanguel-fix:ㅕㄴㅁㅎㄷ·usage'
-    await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
-    expect([app.box, sent]).toEqual(['/usage', ''])
+    for (const inserted of [folderOfUsage, 'ㅕㄴㅁㅎㄷ·usage']) {
+      app.box = ''
+      await $.prompt.submit({ text: `/hanguel-fix:${inserted}`, wait: false, origin: { kind: 'composer' } })
+      expect([app.box, sent]).toEqual(['/usage', ''])
+    }
+    await $.prompt.submit({ text: `/hanguel-fix:${folderOfUsage} 이건 뭐야?`, wait: false, origin: { kind: 'composer' } })
+    expect([app.box, sent]).toEqual(['/usage 이건 뭐야?', ''])
   })
 })
 

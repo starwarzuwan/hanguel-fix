@@ -39,6 +39,14 @@ const prefixOf = ($: EngineInterface): string => `${$.plugin.name}:`
 const labelOf = ($: EngineInterface, word: string): string =>
   word.startsWith(prefixOf($)) ? word.slice(prefixOf($).length) : word
 
+/** 앱 목록에서 고른 글이면 그 항목. 앱은 한글 이름 대신 영문 별명(폴더 이름)을 넣는다. */
+const chosenTwin = ($: EngineInterface, word: string, known: readonly Twin[]): Twin | undefined => {
+  const chosen = labelOf($, word)
+  return known.find(({ label, folder }) => label === chosen || (folder === chosen && word !== chosen))
+}
+
+const isOurs = ($: EngineInterface, word: string): boolean => hasHangul(word) || word.startsWith(prefixOf($))
+
 /** 이 플러그인이 만든 한글 항목을 뺀 진짜 명령어들. */
 const listCommands = async ($: EngineInterface): Promise<CommandInfo[]> =>
   (await $.command.list()).filter(({ name }) => !name.startsWith(prefixOf($)))
@@ -107,15 +115,15 @@ const suggest = async ($: EngineInterface, text: string) => {
 }
 
 /**
- * 앱 목록에서 고른 항목(`/hanguel-fix:ㅕㄴㅁㅎㄷ·usage `)을 진짜 명령어로 바꾼다. 스페이스
+ * 앱 목록에서 고른 항목(`/hanguel-fix:usage-1cro14s `)을 진짜 명령어로 바꾼다. 스페이스
  * (`/ㅕㄴ `)는 맨 위를, 숫자(`/ㅕㄴ2`)는 그 번호를 고른다.
  */
 const pick = async ($: EngineInterface, text: string): Promise<string | undefined> => {
-  if (!text.startsWith('/') || !hasHangul(text) || !(await isInApp($))) return undefined
+  if (!text.startsWith('/') || !isOurs($, text.slice(1)) || !(await isInApp($))) return undefined
 
   const known = (twins ??= await loadTwins($))
   const [, chosen = '', rest = ' '] = /^\/(\S+)(\s[\s\S]*)?$/.exec(text) ?? []
-  const twin = known.find(({ label }) => label === labelOf($, chosen))
+  const twin = chosenTwin($, chosen, known)
   if (twin !== undefined) return `/${twin.name}${rest}`
 
   const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
@@ -286,12 +294,12 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const [, word, rest = ''] = /^\/(\S+)([\s\S]*)$/.exec(e.text) ?? []
 
-    if (word === undefined || !hasHangul(word) || e.attachments?.length) return next(e)
+    if (word === undefined || !isOurs($, word) || e.attachments?.length) return next(e)
 
     const all = await listCommands($)
     // 앱 목록에서 고르자마자, 바꾸기 전에 보냈을 수 있다.
-    const twin = twinsOf(all).find(({ label }) => label === labelOf($, word))
-    if (e.command && twin === undefined) return next(e)
+    const twin = chosenTwin($, word, twinsOf(all))
+    if (twin === undefined && (e.command || !hasHangul(word))) return next(e)
 
     const typed = toKeys(word)
     const { commands, isGuess } = twin ? { commands: [twin], isGuess: false } : findCommands(typed, all, 1)
