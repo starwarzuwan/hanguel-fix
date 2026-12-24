@@ -1,6 +1,7 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { toKeys } from '../hooks/keys'
+import { shapesOf, toHangul, toKeys } from '../hooks/keys'
+import { matchTwins, twinsOf } from '../hooks/twins'
 
 const COMMANDS = ['clear', 'usage-credits', 'usage', 'code-review', 'compact', 'superpowers:brainstorming'].map(name => ({
   name,
@@ -22,6 +23,34 @@ describe('자판 변환', () => {
     expect(toKeys('ㅕㄴㅁㅎㄷ')).toBe('usage')
     expect(toKeys('챙ㄷ-ㄱㄷ퍋ㅈ')).toBe('code-review')
     expect(toKeys('ㅘㄳ뷁')).toBe('hkrtqnpfr')
+  })
+})
+
+describe('한글 조합', () => {
+  test('영문 키를 한글 입력기처럼 조합한다', () => {
+    expect(toHangul('clear', true)).toBe('칟ㅁㄱ')
+    expect(toHangul('code-review', true)).toBe('챙ㄷ-ㄱㄷ퍋ㅈ')
+    expect(toHangul('start', true)).toBe('ㄴㅅㅁㄳ')
+    expect(toHangul('start', false)).toBe('ㄴㅅㅁㄱㅅ')
+    expect(shapesOf('clear', 8).sort()).toEqual(['ㅊ', '치', '칟ㅁㄱ'].sort())
+  })
+
+  test('엔진이 한글을 -로 바꿔도 폴더 이름이 겹치지 않는다', () => {
+    const folders = twinsOf(COMMANDS).map(({ folder }) => folder)
+    expect(folders.every(folder => /^[a-z0-9-]+$/.test(folder))).toBe(true)
+    expect(new Set(folders).size).toBe(folders.length)
+  })
+
+  test('이름을 치는 동안 언제나 그 명령어가 하나만 잡힌다', () => {
+    for (const { name } of COMMANDS) {
+      const tail = name.slice(name.indexOf(':') + 1)
+      for (let size = 1; size <= Math.min(8, tail.length); size++) {
+        for (const isMerging of [true, false]) {
+          const found = matchTwins(toHangul(tail.slice(0, size), isMerging), twinsOf(COMMANDS))
+          expect(found.filter(twin => twin.name === name).length).toBe(1)
+        }
+      }
+    }
   })
 })
 
@@ -219,7 +248,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     expect(box).toBe('/usage ')
   })
 
-  test('이름을 다 치고 멈출 때만 저절로 바뀌고, 이어 쳐도 이어진다', async ($, on) => {
+  test('얼마나 멈춰 있어도 저절로 바꾸지 않는다', async ($, on) => {
     let box = '/'
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
@@ -231,55 +260,13 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
       return { isFilled: true }
     })
     await $.ui.mount(BAND)
-    const edit = ($.prompt as unknown as Typed).edit
-    const type = async (text: string, ms: number) => {
-      box = '/'
-      await edit(typing(box))
-      box = text
-      await clock.advance(ms)
-      return box
-    }
-
-    expect(await type('/ㅕㄴㅁㅎㄷ', 500)).toBe('/ㅕㄴㅁㅎㄷ') // 아직 치는 중
-    expect(await type('/ㅕㄴㅁㅎㄷ', 1000)).toBe('/usage')
-
-    box += 'ㄷ' // 조합하던 글자가 한 번 더 남았다
-    await clock.advance(1000)
-    expect(box).toBe('/usage')
-    box += '-ㅊㄱㄷ얏ㄴ' // 바뀐 뒤 더 긴 이름을 이어 쳤다
-    await clock.advance(1000)
-    expect(box).toBe('/usage-credits')
-
-    expect(await type('/칟ㅁㄱ', 1000)).toBe('/clear')
-    for (const text of ['/ㅕㄴ', '/ㅕㄴㅁㅎ', '/챙ㄷ', '/칟', '/ㅕ', '/파일', '/챙ㄷ-ㄱ댶ㄷㅈ', '/ㅕㄴ 알려줘', '/usage']) {
-      expect(await type(text, 1000)).toBe(text)
-    }
-  })
-
-  test('덜 치고 멈추면 추천을 띄운 채 고르기를 기다린다', async ($, on) => {
-    let box = '/'
-    const clock = mock.clock(on)
-    on('command.list', () => ({ value: COMMANDS }))
-    on('session.surfaces', () => ({ value: ['desktop'] }))
-    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
-    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
-    on('prompt.fill', (_, e) => {
-      box = e.text
-      return { isFilled: true }
-    })
-    const ui = await $.ui.mount(BAND)
     await ($.prompt as unknown as Typed).edit(typing(box))
 
-    box = '/ㅕㄴ'
-    await clock.advance(5000)
-    expect(box).toBe('/ㅕㄴ')
-    expect(await ui.find({ key: 'usage' })).toBeDefined()
-    expect(await ui.find({ key: 'usage-credits' })).toBeDefined()
-    expect(JSON.stringify(await ui.find({ key: 'row-usage' }))).toContain('Enter')
-
-    box = '/ㅕㄴ2' // 멈춘 뒤에도 번호로 고른다
-    await clock.advance(130)
-    expect(box).toBe('/usage-credits ')
+    for (const text of ['/ㅕ', '/ㅕㄴㅁㅎㄷ', '/칟ㅁㄱ', '/파일', '/usage']) {
+      box = text
+      await clock.advance(5000)
+      expect(box).toBe(text)
+    }
   })
 
   test('앱이 바꾼 글을 무시하고 change로 알려도 스페이스가 먹는다', async ($, on) => {
@@ -318,4 +305,156 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     await clock.advance(2000)
     expect(fills).toBe(1)
   })
+})
+
+describe('데스크톱 앱: 앱의 / 목록', () => {
+  const own = (label: string) => ({
+    name: `hanguel-fix:${label}`,
+    description: '',
+    source: 'plugin' as const,
+    plugin: 'hanguel-fix',
+  })
+  const LOADED = [...COMMANDS, ...twinsOf(COMMANDS).map(({ label }) => own(label))]
+  const typing = (text: string) =>
+    ({ origin: { kind: 'composer' }, text: '', cursor: 0, start: 0, end: 0, inputText: text }) as const
+
+  /** 앱이 받는 목록까지 흉내 낸다: 숨기지 않은 한글 항목의 이름들. */
+  const open = async ($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1]) => {
+    const app = { box: '/', runs: [] as string[] }
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: LOADED }))
+    on('session.surfaces', () => ({ value: ['desktop'] }))
+    on('command.describe', (_, e) => ({ description: e.description, isHidden: e.isHidden }))
+    on('command.run', (_, e) => {
+      app.runs.push(e.command)
+      return { text: '' }
+    })
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => ({ value: { text: app.box, cursor: app.box.length } }))
+    on('prompt.fill', (_, e) => {
+      app.box = e.text
+      return { isFilled: true }
+    })
+    const visible = async () => {
+      const names: string[] = []
+      for (const { name, description } of LOADED) {
+        const provider = { plugin: 'engine', tier: 'core' } as const
+        const input = { command: name, description, isHidden: false, immediate: false, provider }
+        if (!(await $.command.describe(input)).isHidden && name.startsWith('hanguel-fix:')) names.push(name.slice(12))
+      }
+      return names
+    }
+    const type = async (text: string) => {
+      app.box = '/'
+      await ($.prompt as unknown as Typed).edit(typing('/'))
+      app.box = text
+      await clock.advance(100)
+    }
+
+    return { app, clock, visible, type }
+  }
+
+  test('한글로 칠 때만, 맞는 것만 띄운다', async ($, on) => {
+    const { app, clock, visible, type } = await open($, on)
+    expect(await visible()).toEqual([])
+
+    await type('/')
+    expect(await visible()).toEqual([])
+    await type('/ㅕ')
+    expect((await visible()).sort()).toEqual(['ㅕㄴㅁㅎㄷ·usage', 'ㅕㄴㅁㅎㄷ-ㅊㄱㄷ얏ㄴ·usage-credits'].sort())
+    await type('/치') // 조합 중인 모양
+    expect(await visible()).toEqual(['치·clear'])
+    await type('/칟')
+    expect(await visible()).toEqual(['칟ㅁㄱ·clear'])
+    await type('/us')
+    expect(await visible()).toEqual([])
+
+    await type('/ㅕ')
+    app.box = ''
+    await clock.advance(100)
+    expect(await visible()).toEqual([])
+  })
+
+  test('목록에서 고르면 진짜 명령어로 바뀐다', async ($, on) => {
+    const { app, clock, visible, type } = await open($, on)
+
+    await type('/ㅕ')
+    app.box = '/hanguel-fix:ㅕㄴㅁㅎㄷ·usage ' // 앱이 Enter를 받아 넣은 글
+    await clock.advance(100)
+    expect(app.box).toBe('/usage ')
+    await clock.advance(1000)
+    expect(await visible()).toEqual([])
+
+    for (const [text, expected] of [
+      ['/ㅕ2', '/usage-credits '],
+      ['/ㅕ1', '/usage '],
+      ['/ㅕ ', '/usage '],
+      ['/ㅕ9', '/ㅕ9'],
+      ['/ㅠㄱ1', '/superpowers:brainstorming '],
+    ] as const) {
+      await type(text)
+      expect(app.box).toBe(expected)
+    }
+    expect(app.runs).toEqual([])
+  })
+
+  test('앱 목록에 뜨면 입력창 위에는 띄우지 않고, 오타일 때만 띄운다', async ($, on) => {
+    const { type } = await open($, on)
+    const ui = await $.ui.mount({
+      plugin: 'hanguel-fix',
+      surface: 'desktop',
+      component: 'AbovePrompt',
+      requestId: 'above-prompt',
+      props: {
+        hasSurvey: false,
+        isCollapsed: false,
+        isWorking: false,
+        maxRows: 20,
+        bodyColumns: 80,
+        scroll: { offset: 0, bodyRows: 19 },
+        view: {},
+      },
+    })
+
+    await type('/챙ㄷ')
+    expect(await ui.find({ key: 'code-review' })).toBeUndefined()
+    await type('/챙ㄷ-ㄱ댶ㄷㅈ')
+    expect(await ui.find({ key: 'code-review' })).toBeDefined()
+  })
+
+  test('바뀌기 전에 보내도 모델에 보내지 않는다', async ($, on) => {
+    const { app } = await open($, on)
+    let sent = ''
+    on('prompt.submit', (_, e) => {
+      sent = e.text
+      return { text: e.text }
+    })
+    const text = '/hanguel-fix:ㅕㄴㅁㅎㄷ·usage'
+    await $.prompt.submit({ text, wait: false, origin: { kind: 'composer' } })
+    expect([app.box, sent]).toEqual(['/usage', ''])
+  })
+})
+
+describe('한글 항목 만들기', () => {
+  for (const [title, isMade] of [['처음에는 만든다', false], ['다 있으면 그대로 둔다', true]] as const) {
+    test(title, async ($, on) => {
+      const files: Record<string, string> = {}
+      const folders = twinsOf(COMMANDS).map(({ folder }) => folder)
+      const clock = mock.clock(on)
+      on('command.list', () => ({ value: COMMANDS }))
+      on('fs.exists', () => ({ value: isMade }))
+      on('fs.list', () => ({ value: folders.map(name => ({ name, kind: 'dir' as const, size: 0 })) }))
+      on('fs.write', (_, e) => {
+        files[e.path.replaceAll('\\', '/').split('/skills/')[1] ?? ''] = JSON.stringify(e)
+        return { value: undefined }
+      })
+      on('session.start', (_, e) => ({ cwd: e.cwd }))
+      await $.session.start({ cwd: '/', source: 'startup' } as never)
+      await clock.advance(10)
+      await clock.settle()
+
+      expect(Object.keys(files).sort()).toEqual(isMade ? [] : folders.map(folder => `${folder}/SKILL.md`).sort())
+      if (!isMade) expect(Object.values(files).find(text => text.includes('ㅕㄴㅁㅎㄷ·usage'))).toContain('disable-model-invocation: true')
+    })
+  }
 })

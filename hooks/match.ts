@@ -25,7 +25,7 @@ const distance = (a: string, b: string): number => {
 }
 
 /** `plugin:skill`은 `skill`만 쳐도 찾는다. */
-const tailOf = (name: string): string => name.slice(name.indexOf(':') + 1)
+export const tailOf = (name: string): string => name.slice(name.indexOf(':') + 1)
 
 /** 앞부분이 맞는 명령어를 짧은 이름부터. 하나도 없을 때만 한두 글자 틀린 것을 찾는다. */
 export const findCommands = <T extends { name: string }>(typed: string, commands: readonly T[], max: number): Found<T> => {

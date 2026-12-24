@@ -1,15 +1,15 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, Timer } from 'claude-code'
+import type { CommandInfo, EngineInterface, Register, Timer } from 'claude-code'
 
 import type { Match } from '../types'
 import { hasHangul, toKeys } from './keys'
 import { findCommands } from './match'
+import { matchTwins, skillFile, twinsOf } from './twins'
+import type { Twin } from './twins'
 
 const MAX_ROWS = 5
-const POLL_MS = 120
+const POLL_MS = 80
 const IDLE_MS = 60_000
-/** 이름을 다 치고 이만큼 멈추면 영어로 바꿔 둔다. */
-const PAUSE_MS = 600
 
 const matches = atom({ plugin: 'hanguel-fix', key: 'matches' } as const, [] as Match[])
 
@@ -21,8 +21,10 @@ let lastText = ''
 let idleMs = 0
 /** 앱이 채우기를 거절한 글. 같은 글로 되풀이하지 않는다. */
 let refused = ''
-/** 저절로 바꾼 명령어와, 그 전에 한글로 친 글. */
-let swapped: { word: string; name: string } | undefined
+/** 앱이 불러온 한글 항목. `/`를 칠 때마다 새로 읽는다. */
+let twins: Twin[] | undefined
+/** 그중 지금 앱의 `/` 목록에 띄운 것. */
+let listed = new Map<string, Twin>()
 
 /**
  * 입력창을 앱이 그리는지(데스크톱). 터미널은 자체 목록과 방향키가 그대로 된다. 변수에 적어 두면
@@ -31,15 +33,48 @@ let swapped: { word: string; name: string } | undefined
 const isInApp = async ($: EngineInterface): Promise<boolean> =>
   (await $.session.surfaces()).some(surface => surface !== 'terminal')
 
-/** 저절로 바뀐 뒤 이어 친 한글(`/usage-ㅊㄱ`)을 처음부터 친 것(`ㅕㄴㅁㅎㄷ-ㅊㄱ`)으로 되돌려 읽는다. */
-const restore = (word: string): string => {
-  if (swapped === undefined || !word.startsWith(swapped.name)) return word
+const prefixOf = ($: EngineInterface): string => `${$.plugin.name}:`
 
-  const more = word.slice(swapped.name.length)
-  if (!hasHangul(more)) return word
+/** `hanguel-fix:ㅕㄴㅁㅎㄷ·usage` → `ㅕㄴㅁㅎㄷ·usage` */
+const labelOf = ($: EngineInterface, word: string): string =>
+  word.startsWith(prefixOf($)) ? word.slice(prefixOf($).length) : word
 
-  // 조합하던 마지막 글자가 바뀐 글 뒤에 한 번 더 남을 수 있다.
-  return swapped.word.endsWith(more) ? swapped.word : swapped.word + more
+/** 이 플러그인이 만든 한글 항목을 뺀 진짜 명령어들. */
+const listCommands = async ($: EngineInterface): Promise<CommandInfo[]> =>
+  (await $.command.list()).filter(({ name }) => !name.startsWith(prefixOf($)))
+
+/** 앱이 실제로 불러온 항목만. 없으면(설치 직후 등) 입력창 위에 직접 띄운다. */
+const loadTwins = async ($: EngineInterface): Promise<Twin[]> => {
+  const all = await $.command.list()
+  const loaded = new Set(all.map(({ name }) => name))
+
+  return twinsOf(all.filter(({ name }) => !name.startsWith(prefixOf($)))).filter(({ label }) =>
+    loaded.has(prefixOf($) + label),
+  )
+}
+
+/** 앱의 `/` 목록에 이 항목들만 띄운다. 영어로 칠 때는 하나도 띄우지 않는다. */
+const list = ($: EngineInterface, rows: readonly Twin[]) => {
+  if (rows.length === listed.size && rows.every(({ label }) => listed.has(label))) return
+  listed = new Map(rows.map(twin => [twin.label, twin]))
+  $.ui.invalidate('command.describe')
+}
+
+/**
+ * 아직 없는 한글 항목을 스킬 파일로 만들어 둔다. 다음 대화부터 앱이 불러온다. 바로 다시 읽게
+ * 할 수도 있지만(`/reload-skills`), 그러면 대화창에 실행한 흔적이 남는다.
+ */
+const writeTwins = async ($: EngineInterface): Promise<void> => {
+  const root = `${$.plugin.root}/skills`
+
+  try {
+    const have = new Set((await $.fs.exists(root)) ? (await $.fs.list(root)).map(({ name }) => name) : [])
+    const missing = twinsOf(await listCommands($)).filter(({ folder }) => !have.has(folder))
+    await Promise.all(missing.map(twin => $.fs.write(`${root}/${twin.folder}/SKILL.md`, skillFile(twin))))
+  } catch (error) {
+    // 만들지 못해도 입력창 위 추천은 그대로 뜬다.
+    $.ui.log(`한글 항목을 만들지 못했어요: ${String(error)}`)
+  }
 }
 
 const show = async ($: EngineInterface, rows: Match[]) => {
@@ -48,61 +83,55 @@ const show = async ($: EngineInterface, rows: Match[]) => {
   await update($, matches, () => rows)
 }
 
-/** 입력창 전체가 한글로 친 명령어 하나일 때만 추천을 바꿔 띄운다. */
+/** 입력창 전체가 한글로 친 명령어 하나일 때만 추천을 띄운다. */
 const suggest = async ($: EngineInterface, text: string) => {
   const turn = ++latest
-  const word = /^\/(\S+)$/.exec(text.trimEnd())?.[1]
+  const word = /^\/(\S+)$/.exec(text)?.[1]
 
-  if (word === undefined || !hasHangul(word)) return show($, [])
+  if (word === undefined || !hasHangul(word) || !(await isInApp($))) {
+    list($, [])
+    return show($, [])
+  }
 
-  const { commands } = findCommands(toKeys(restore(word)), await $.command.list(), MAX_ROWS)
+  const known = (twins ??= await loadTwins($))
+  const commands = await listCommands($)
   // 그 사이 더 입력했으면 늦게 온 결과는 버린다.
   if (turn !== latest) return
 
-  await show($, commands.map(({ name, description }) => ({ name, description })))
+  const rows = matchTwins(word, known)
+  list($, rows)
+
+  // 앱 목록에 띄울 게 없을 때(오타 등)만 입력창 위에 직접 띄운다.
+  const near = rows.length > 0 ? [] : findCommands(toKeys(word), commands, MAX_ROWS).commands
+  await show($, near.map(({ name, description }) => ({ name, description })))
 }
 
 /**
- * 스페이스(`/ㅕㄴ `)는 맨 위 추천을, 숫자(`/ㅕㄴ2`)는 그 번호를 고른다. 보내기 전에
- * 입력창의 글을 바꿔 두면, 앱이 영어로 친 명령어와 똑같이 처리한다.
+ * 앱 목록에서 고른 항목(`/hanguel-fix:ㅕㄴㅁㅎㄷ·usage `)을 진짜 명령어로 바꾼다. 스페이스
+ * (`/ㅕㄴ `)는 맨 위를, 숫자(`/ㅕㄴ2`)는 그 번호를 고른다.
  */
 const pick = async ($: EngineInterface, text: string): Promise<string | undefined> => {
-  const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
-  if (word === undefined || !hasHangul(word) || !(await isInApp($))) return undefined
+  if (!text.startsWith('/') || !hasHangul(text) || !(await isInApp($))) return undefined
 
-  const { commands } = findCommands(toKeys(restore(word)), await $.command.list(), MAX_ROWS)
+  const known = (twins ??= await loadTwins($))
+  const [, chosen = '', rest = ' '] = /^\/(\S+)(\s[\s\S]*)?$/.exec(text) ?? []
+  const twin = known.find(({ label }) => label === labelOf($, chosen))
+  if (twin !== undefined) return `/${twin.name}${rest}`
+
+  const [, word, key] = /^\/(\S*[^\s\d])([1-9]|\s)$/.exec(text) ?? []
+  if (word === undefined || !hasHangul(word)) return undefined
+
+  const rows = matchTwins(word, known)
+  const commands = rows.length > 0 ? rows : findCommands(toKeys(word), await listCommands($), MAX_ROWS).commands
   const name = commands[(Number(key) || 1) - 1]?.name
 
   return name === undefined ? undefined : `/${name} `
 }
 
-/**
- * 명령어 이름을 처음부터 끝까지 친 채 잠깐 멈추면 영어로 바꿔 둔다. 그래야 Enter를 눌렀을 때
- * 앱이 영어로 친 명령어로 받는다. 덜 쳤으면 추천을 띄워 둔 채 고르기를 기다린다.
- */
-const swap = async ($: EngineInterface, text: string) => {
-  const word = /^\/(\S+)$/.exec(text)?.[1]
-  if (word === undefined || !hasHangul(word)) return
-
-  const original = restore(word)
-  const typed = toKeys(original)
-  const name = findCommands(typed, await $.command.list(), 1).commands[0]?.name
-  if (name?.toLowerCase() !== typed) return
-
-  // 그 사이 더 쳤거나 보냈으면 건드리지 않는다.
-  const now = await $.prompt.read()
-  if (watcher === undefined || now.text !== text) return
-
-  latest++
-  swapped = { word: original, name }
-  lastText = `/${name}`
-  await show($, [])
-  await $.prompt.fill({ text: lastText })
-}
-
 const stopWatching = () => {
   watcher?.cancel()
   watcher = undefined
+  twins = undefined
 }
 
 const poll = async ($: EngineInterface) => {
@@ -128,7 +157,6 @@ const poll = async ($: EngineInterface) => {
     if (text === lastText) {
       idleMs += POLL_MS
       if (idleMs >= IDLE_MS) stopWatching()
-      if (idleMs === PAUSE_MS) await swap($, text)
       return
     }
 
@@ -147,7 +175,6 @@ const poll = async ($: EngineInterface) => {
  * 들어오면, 지워지거나 보낼 때까지만 입력창을 직접 읽는다.
  */
 const watch = async ($: EngineInterface, text: string) => {
-  if (swapped !== undefined && !text.startsWith(`/${swapped.name}`)) swapped = undefined
   lastText = text
   idleMs = 0
 
@@ -161,10 +188,25 @@ const watch = async ($: EngineInterface, text: string) => {
 const hide = async ($: EngineInterface) => {
   latest++
   stopWatching()
+  list($, [])
   await show($, [])
 }
 
 export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    $.clock.after(1, () => writeTwins($))
+
+    return started
+  })
+
+  on('command.describe', { command: /^hanguel-fix:/ }, async ($, e, next) => {
+    const below = await next(e)
+    const twin = listed.get(labelOf($, e.command))
+
+    return { ...below, description: twin?.description ?? below.description, isHidden: twin === undefined }
+  })
+
   on('prompt.edit', async ($, e, next) => {
     const box = await next(e)
 
@@ -229,7 +271,7 @@ export const register: Register = on => {
     if (e.start !== 0 || !hasHangul(e.token)) return below
 
     const typed = toKeys(e.token.slice(1))
-    const rows = findCommands(typed, await $.command.list(), MAX_ROWS).commands.map(command => ({
+    const rows = findCommands(typed, await listCommands($), MAX_ROWS).commands.map(command => ({
       text: `/${command.name}`,
       label: `/${command.name}`,
       description: `${e.token} → ${typed} · ${command.description}`,
@@ -244,13 +286,18 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const [, word, rest = ''] = /^\/(\S+)([\s\S]*)$/.exec(e.text) ?? []
 
-    if (word === undefined || !hasHangul(word) || e.command || e.attachments?.length) return next(e)
+    if (word === undefined || !hasHangul(word) || e.attachments?.length) return next(e)
 
-    const typed = toKeys(restore(word))
-    const { commands, isGuess } = findCommands(typed, await $.command.list(), 1)
+    const all = await listCommands($)
+    // 앱 목록에서 고르자마자, 바꾸기 전에 보냈을 수 있다.
+    const twin = twinsOf(all).find(({ label }) => label === labelOf($, word))
+    if (e.command && twin === undefined) return next(e)
+
+    const typed = toKeys(word)
+    const { commands, isGuess } = twin ? { commands: [twin], isGuess: false } : findCommands(typed, all, 1)
     const name = commands[0]?.name
     const args = rest.trim()
-    const isExact = name?.toLowerCase() === typed
+    const isExact = twin !== undefined || name?.toLowerCase() === typed
 
     // 뒤에 말이 이어지면 이름이 정확할 때만 명령어로 본다.
     if (name === undefined || (args !== '' && !isExact)) return next(e)
