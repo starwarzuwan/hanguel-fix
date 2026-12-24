@@ -183,7 +183,7 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
     expect(box).toBe('/usage ')
   })
 
-  test('잠깐 멈추면 저절로 바뀌고, 이어 쳐도 이어진다', async ($, on) => {
+  test('이름을 다 치고 멈출 때만 저절로 바뀌고, 이어 쳐도 이어진다', async ($, on) => {
     let box = '/'
     const clock = mock.clock(on)
     on('command.list', () => ({ value: COMMANDS }))
@@ -203,20 +203,45 @@ describe('데스크톱 앱: 입력창 위 추천', () => {
       return box
     }
 
-    expect(await type('/ㅕㄴ', 500)).toBe('/ㅕㄴ') // 아직 치는 중
-    expect(await type('/ㅕㄴ', 1000)).toBe('/usage')
+    expect(await type('/ㅕㄴㅁㅎㄷ', 500)).toBe('/ㅕㄴㅁㅎㄷ') // 아직 치는 중
+    expect(await type('/ㅕㄴㅁㅎㄷ', 1000)).toBe('/usage')
 
-    box += 'ㅁㅎㄷ' // 바뀐 뒤 이어 쳤다
-    await clock.advance(1000)
-    expect(box).toBe('/usage')
     box += 'ㄷ' // 조합하던 글자가 한 번 더 남았다
     await clock.advance(1000)
     expect(box).toBe('/usage')
+    box += '-ㅊㄱㄷ얏ㄴ' // 바뀐 뒤 더 긴 이름을 이어 쳤다
+    await clock.advance(1000)
+    expect(box).toBe('/usage-credits')
 
     expect(await type('/칟ㅁㄱ', 1000)).toBe('/clear')
-    for (const text of ['/칟', '/ㅕ', '/파일', '/챙ㄷ-ㄱ댶ㄷㅈ', '/ㅕㄴ 알려줘', '/usage']) {
+    for (const text of ['/ㅕㄴ', '/ㅕㄴㅁㅎ', '/챙ㄷ', '/칟', '/ㅕ', '/파일', '/챙ㄷ-ㄱ댶ㄷㅈ', '/ㅕㄴ 알려줘', '/usage']) {
       expect(await type(text, 1000)).toBe(text)
     }
+  })
+
+  test('덜 치고 멈추면 추천을 띄운 채 고르기를 기다린다', async ($, on) => {
+    let box = '/'
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => ({ value: { text: box, cursor: box.length } }))
+    on('prompt.fill', (_, e) => {
+      box = e.text
+      return { isFilled: true }
+    })
+    const ui = await $.ui.mount(BAND)
+    await ($.prompt as unknown as Typed).edit(typing(box))
+
+    box = '/ㅕㄴ'
+    await clock.advance(5000)
+    expect(box).toBe('/ㅕㄴ')
+    expect(await ui.find({ key: 'usage' })).toBeDefined()
+    expect(await ui.find({ key: 'usage-credits' })).toBeDefined()
+    expect(JSON.stringify(await ui.find({ key: 'row-usage' }))).toContain('Enter')
+
+    box = '/ㅕㄴ2' // 멈춘 뒤에도 번호로 고른다
+    await clock.advance(130)
+    expect(box).toBe('/usage-credits ')
   })
 
   test('앱이 바꾼 글을 무시하고 change로 알려도 스페이스가 먹는다', async ($, on) => {

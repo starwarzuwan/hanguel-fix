@@ -8,7 +8,7 @@ import { findCommands } from './match'
 const MAX_ROWS = 5
 const POLL_MS = 120
 const IDLE_MS = 60_000
-/** 이만큼 입력을 멈추면 맨 위 추천으로 바꿔 둔다. */
+/** 이름을 다 치고 이만큼 멈추면 영어로 바꿔 둔다. */
 const PAUSE_MS = 600
 
 const matches = atom({ plugin: 'hanguel-fix', key: 'matches' } as const, [] as Match[])
@@ -26,7 +26,7 @@ let refused = ''
 /** 저절로 바꾼 명령어와, 그 전에 한글로 친 글. */
 let swapped: { word: string; name: string } | undefined
 
-/** 저절로 바뀐 뒤 이어 친 한글(`/usageㅁㅎㄷ`)을 처음부터 친 것(`ㅕㄴㅁㅎㄷ`)으로 되돌려 읽는다. */
+/** 저절로 바뀐 뒤 이어 친 한글(`/usage-ㅊㄱ`)을 처음부터 친 것(`ㅕㄴㅁㅎㄷ-ㅊㄱ`)으로 되돌려 읽는다. */
 const restore = (word: string): string => {
   if (swapped === undefined || !word.startsWith(swapped.name)) return word
 
@@ -72,8 +72,8 @@ const pick = async ($: EngineInterface, text: string): Promise<string | undefine
 }
 
 /**
- * 잠깐 멈추면 맨 위 추천으로 바꿔 둔다. 그래야 Enter를 눌렀을 때 앱이 영어로 친 명령어로
- * 받는다. 오타로 짐작한 것과, 덜 친 `/clear`(대화를 비운다)는 저절로 바꾸지 않는다.
+ * 명령어 이름을 처음부터 끝까지 친 채 잠깐 멈추면 영어로 바꿔 둔다. 그래야 Enter를 눌렀을 때
+ * 앱이 영어로 친 명령어로 받는다. 덜 쳤으면 추천을 띄워 둔 채 고르기를 기다린다.
  */
 const swap = async ($: EngineInterface, text: string) => {
   const word = /^\/(\S+)$/.exec(text)?.[1]
@@ -81,11 +81,8 @@ const swap = async ($: EngineInterface, text: string) => {
 
   const original = restore(word)
   const typed = toKeys(original)
-  if (typed.length < 2) return
-
-  const { commands, isGuess } = findCommands(typed, await $.command.list(), 1)
-  const name = commands[0]?.name
-  if (name === undefined || isGuess || (name === 'clear' && typed !== 'clear')) return
+  const name = findCommands(typed, await $.command.list(), 1).commands[0]?.name
+  if (name?.toLowerCase() !== typed) return
 
   // 그 사이 더 쳤거나 보냈으면 건드리지 않는다.
   const now = await $.prompt.read()
@@ -201,7 +198,7 @@ export const register: Register = on => {
         {rows.map(({ name, description }, index) => (
           <Box key={`row-${name}`} gap="sm">
             <Text dimColor={index > 0} bold={index === 0}>
-              {index === 0 ? '스페이스' : String(index + 1)}
+              {index === 0 ? 'Enter · 스페이스' : String(index + 1)}
             </Text>
             <Button
               key={name}

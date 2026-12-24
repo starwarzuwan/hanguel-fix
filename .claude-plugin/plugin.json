@@ -1,6 +1,6 @@
 {
   "name": "hanguel-fix",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "한글 자판으로 잘못 친 슬래시 명령어(/ㅕㄴㅁㅎㄷ)를 영어 명령어(/usage)로 찾아 줍니다.",
   "types": "./types/index.d.ts",
   "license": "MIT"
