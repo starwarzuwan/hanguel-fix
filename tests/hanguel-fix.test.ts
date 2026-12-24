@@ -50,7 +50,8 @@ describe('추천 목록', () => {
 
 describe('Enter', () => {
   const submit = { wait: false, origin: { kind: 'composer' } } as const
-  const cases: [string, { ran?: string; filled?: string; sent?: string }][] = [
+  type Got = { ran?: string; filled?: string; sent?: string }
+  const terminal: [string, Got][] = [
     ['/ㅕㄴ', { ran: 'usage|' }],
     ['/칟ㅁㄱ', { ran: 'clear|' }],
     ['/챙ㄷ-ㄱㄷ퍋ㅈ 이거 봐줘', { ran: 'code-review|이거 봐줘' }],
@@ -61,19 +62,36 @@ describe('Enter', () => {
     ['/ㅕㄴ 알려줘', { sent: '/ㅕㄴ 알려줘' }],
     ['/파일 열어줘', { sent: '/파일 열어줘' }],
   ]
+  // 앱은 `/usage`를 직접 받아야 사용량 카드를 띄운다. 그래서 실행하지 않고 채우기만 한다.
+  const desktop: [string, Got][] = [
+    ['/ㅕㄴ', { filled: '/usage' }],
+    ['/ㅕㄴㅁㅎㄷ', { filled: '/usage' }],
+    ['/챙ㄷ-ㄱㄷ퍋ㅈ 이거 봐줘', { filled: '/code-review 이거 봐줘' }],
+    ['/칟', { filled: '/clear' }],
+    ['/usage', { sent: '/usage' }],
+    ['/파일 열어줘', { sent: '/파일 열어줘' }],
+  ]
+  const cases = [
+    ...terminal.map(([text, expected]) => ({ surface: 'terminal' as const, text, expected, isFilled: true })),
+    ...desktop.map(([text, expected]) => ({ surface: 'desktop' as const, text, expected, isFilled: true })),
+    // 앱이 채우기를 거절하면 실행이라도 한다. 덜 친 clear는 그래도 실행하지 않는다.
+    { surface: 'desktop' as const, text: '/ㅕㄴ', expected: { filled: '/usage', ran: 'usage|' }, isFilled: false },
+    { surface: 'desktop' as const, text: '/칟', expected: { filled: '/clear' }, isFilled: false },
+  ]
 
-  for (const [text, expected] of cases) {
-    test(text, async ($, on) => {
-      const got: { ran?: string; filled?: string; sent?: string } = {}
+  for (const { surface, text, expected, isFilled } of cases) {
+    test(`${surface}: ${text}${isFilled ? '' : ' (채우기 거절)'}`, async ($, on) => {
+      const got: Got = {}
       const clock = mock.clock(on)
       on('command.list', () => ({ value: COMMANDS }))
+      on('session.surfaces', () => ({ value: [surface] }))
       on('command.run', (_, e) => {
         got.ran = `${e.command}|${e.args}`
         return { text: '' }
       })
       on('prompt.fill', (_, e) => {
         got.filled = e.text
-        return { isFilled: true }
+        return { isFilled }
       })
       on('prompt.submit', (_, e) => {
         got.sent = e.text

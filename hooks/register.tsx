@@ -238,7 +238,9 @@ export const register: Register = on => {
     return { suggestions: [...rows, ...below.suggestions] }
   })
 
-  // Enter: 맨 위 추천을 바로 실행한다. 모델에는 아무것도 보내지 않는다.
+  // Enter: 앱에서는 맨 위 추천을 채우고, 터미널에서는 바로 실행한다. 모델에는 보내지 않는다.
+  // 앱은 입력창에서 직접 받은 명령어에만 자기 화면(`/usage`의 사용량 카드)을 띄운다. 플러그인이
+  // 실행하면 글자만 나오므로, 채워 두고 다음 Enter를 앱이 받게 한다.
   on('prompt.submit', async ($, e, next) => {
     const [, word, rest = ''] = /^\/(\S+)([\s\S]*)$/.exec(e.text) ?? []
 
@@ -256,11 +258,14 @@ export const register: Register = on => {
     await hide($)
     const text = args === '' ? `/${name}` : `/${name} ${args}`
 
-    // 오타로 짐작한 것과, 덜 친 `/clear`(대화를 비운다)는 채우기만 한다.
-    if (isGuess || (name === 'clear' && !isExact)) {
+    // 오타로 짐작한 것과, 덜 친 `/clear`(대화를 비운다)는 어디서든 채우기만 한다.
+    const isRisky = isGuess || (name === 'clear' && !isExact)
+
+    if (isRisky || (await isInApp($))) {
       const { isFilled } = await $.prompt.fill({ text })
 
-      return { drop: isFilled ? `${text} 이(가) 맞으면 Enter를 한 번 더 눌러 주세요.` : `혹시 ${text} 인가요?` }
+      if (isFilled) return { drop: `정상이에요. ${text} 로 바꿔 두었으니 Enter를 한 번 더 눌러 주세요.` }
+      if (isRisky) return { drop: `혹시 ${text} 인가요?` }
     }
 
     // 이 훅이 끝나야 명령어를 실행할 수 있다.
