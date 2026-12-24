@@ -1,0 +1,5 @@
+{
+  "name": "hanguel-fix",
+  "owner": { "name": "starwarzuwan" },
+  "plugins": [{ "name": "hanguel-fix", "source": "./" }]
+}

@@ -1,0 +1,210 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, Timer } from 'claude-code'
+
+import type { Match } from '../types'
+import { hasHangul, toKeys } from './keys'
+import { findCommands } from './match'
+
+const MAX_ROWS = 5
+const POLL_MS = 120
+const IDLE_MS = 60_000
+
+const matches = atom({ plugin: 'hanguel-fix', key: 'matches' } as const, [] as Match[])
+
+/** 입력창을 앱이 그리는지(데스크톱). 터미널은 자체 목록과 방향키가 그대로 된다. */
+let isApp = false
+let latest = 0
+let isShowing = false
+let watcher: Timer | undefined
+let isReading = false
+let lastText = ''
+let idleMs = 0
+
+const show = async ($: EngineInterface, rows: Match[]) => {
+  if (rows.length === 0 && !isShowing) return
+  isShowing = rows.length > 0
+  await update($, matches, () => rows)
+}
+
+/** 입력창 전체가 한글로 친 명령어 하나일 때만 추천을 바꿔 띄운다. */
+const suggest = async ($: EngineInterface, text: string) => {
+  const turn = ++latest
+  const word = /^\/(\S+)$/.exec(text.trimEnd())?.[1]
+
+  if (word === undefined || !hasHangul(word)) return show($, [])
+
+  const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
+  // 그 사이 더 입력했으면 늦게 온 결과는 버린다.
+  if (turn !== latest) return
+
+  await show($, commands.map(({ name, description }) => ({ name, description })))
+}
+
+const stopWatching = () => {
+  watcher?.cancel()
+  watcher = undefined
+}
+
+const poll = async ($: EngineInterface) => {
+  if (isReading) return
+  isReading = true
+
+  try {
+    const { text } = await $.prompt.read()
+    // 읽는 사이에 보냈거나 골랐으면 그만둔다.
+    if (watcher === undefined) return
+
+    if (text === lastText) {
+      idleMs += POLL_MS
+      if (idleMs >= IDLE_MS) stopWatching()
+      return
+    }
+
+    lastText = text
+    idleMs = 0
+    if (!text.startsWith('/')) stopWatching()
+    await suggest($, text)
+  } finally {
+    isReading = false
+  }
+}
+
+/**
+ * 앱은 한글을 조합하는 동안 `prompt.edit`를 보내지 않는다. 그래서 맨 앞에 `/`가
+ * 들어오면, 지워지거나 보낼 때까지만 입력창을 직접 읽는다.
+ */
+const watch = ($: EngineInterface, text: string) => {
+  lastText = text
+  idleMs = 0
+
+  if (!isApp || !text.startsWith('/')) return stopWatching()
+
+  watcher ??= $.clock.every(POLL_MS, () => {
+    void poll($)
+  })
+}
+
+const hide = async ($: EngineInterface) => {
+  latest++
+  stopWatching()
+  await show($, [])
+}
+
+export const register: Register = on => {
+  on('prompt.edit', async ($, e, next) => {
+    const box = await next(e)
+
+    // `/ㅕㄴ2`처럼 뒤에 붙인 숫자는 추천 목록에서 그 번호를 고른다.
+    const [, word, digit] = /^\/(\S*\D)([1-9])$/.exec(box.text) ?? []
+    if (isApp && word !== undefined && hasHangul(word)) {
+      const { commands } = findCommands(toKeys(word), await $.command.list(), MAX_ROWS)
+      const picked = commands[Number(digit) - 1]
+
+      if (picked !== undefined) {
+        const text = `/${picked.name}`
+        await hide($)
+
+        return { text, cursor: text.length }
+      }
+    }
+
+    watch($, box.text)
+    void suggest($, box.text)
+
+    return box
+  })
+
+  on('prompt.change', ($, e, next) => {
+    watch($, e.text)
+    void suggest($, e.text)
+
+    return next(e)
+  })
+
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (e.surface === 'terminal') return next(e)
+    isApp = true
+
+    const rows = await read($, matches)
+    if (rows.length === 0 || e.props.hasSurvey) return next(e)
+
+    const { Box, Button, Text } = $.ui.resolve(e)
+
+    return (
+      <Box flexDirection="column" gap="xs">
+        {rows.map(({ name, description }, index) => (
+          <Box key={`row-${name}`} gap="sm">
+            <Text dimColor={index > 0} bold={index === 0}>
+              {index === 0 ? 'Enter' : String(index + 1)}
+            </Text>
+            <Button
+              key={name}
+              label={`/${name}`}
+              dimColor={index > 0}
+              onPress={async () => {
+                await $.prompt.fill({ text: `/${name}` })
+                await hide($)
+              }}
+            />
+            <Text dimColor wrap="truncate">
+              {description}
+            </Text>
+          </Box>
+        ))}
+      </Box>
+    )
+  })
+
+  // 터미널: 원래 목록에 바로 섞어 띄운다. 메시지 맨 앞의 슬래시만 본다.
+  on('prompt.autocomplete', { token: /^\// }, async ($, e, next) => {
+    const below = await next(e)
+
+    if (e.start !== 0 || !hasHangul(e.token)) return below
+
+    const typed = toKeys(e.token.slice(1))
+    const rows = findCommands(typed, await $.command.list(), MAX_ROWS).commands.map(command => ({
+      text: `/${command.name}`,
+      label: `/${command.name}`,
+      description: `${e.token} → ${typed} · ${command.description}`,
+    }))
+
+    return { suggestions: [...rows, ...below.suggestions] }
+  })
+
+  // Enter: 맨 위 추천을 바로 실행한다. 모델에는 아무것도 보내지 않는다.
+  on('prompt.submit', async ($, e, next) => {
+    const [, word, rest = ''] = /^\/(\S+)([\s\S]*)$/.exec(e.text) ?? []
+
+    if (word === undefined || !hasHangul(word) || e.command || e.attachments?.length) return next(e)
+
+    const typed = toKeys(word)
+    const { commands, isGuess } = findCommands(typed, await $.command.list(), 1)
+    const name = commands[0]?.name
+    const args = rest.trim()
+    const isExact = name?.toLowerCase() === typed
+
+    // 뒤에 말이 이어지면 이름이 정확할 때만 명령어로 본다.
+    if (name === undefined || (args !== '' && !isExact)) return next(e)
+
+    await hide($)
+    const text = args === '' ? `/${name}` : `/${name} ${args}`
+
+    // 오타로 짐작한 것과, 덜 친 `/clear`(대화를 비운다)는 채우기만 한다.
+    if (isGuess || (name === 'clear' && !isExact)) {
+      const { isFilled } = await $.prompt.fill({ text })
+
+      return { drop: isFilled ? `${text} 이(가) 맞으면 Enter를 한 번 더 눌러 주세요.` : `혹시 ${text} 인가요?` }
+    }
+
+    // 이 훅이 끝나야 명령어를 실행할 수 있다.
+    $.clock.after(1, async () => {
+      try {
+        await $.command.run({ command: name, args })
+      } catch {
+        await $.prompt.fill({ text })
+      }
+    })
+
+    return { drop: `${text} 실행` }
+  })
+}

@@ -1,0 +1,162 @@
+import { describe, expect, mock, test } from 'claude-code/testing'
+
+import { toKeys } from '../hooks/keys'
+
+const COMMANDS = ['clear', 'usage-credits', 'usage', 'code-review', 'compact', 'superpowers:brainstorming'].map(name => ({
+  name,
+  description: name,
+  source: 'builtin' as const,
+}))
+
+// 테스트용 `$` 타입에는 autocomplete와 edit가 빠져 있다(실행은 된다).
+type Row = { text: string }
+type Typed = {
+  edit: (e: object) => Promise<{ text: string; cursor: number }>
+  autocomplete: (e: { text: string; cursor: number; token: string; start: number }) => Promise<{ suggestions: Row[] }>
+}
+
+describe('자판 변환', () => {
+  test('한글을 영문 키로 쪼갠다', () => {
+    expect(toKeys('칟ㅁㄱ')).toBe('clear')
+    expect(toKeys('ㅕㄴㅁㅎㄷ')).toBe('usage')
+    expect(toKeys('챙ㄷ-ㄱㄷ퍋ㅈ')).toBe('code-review')
+    expect(toKeys('ㅘㄳ뷁')).toBe('hkrtqnpfr')
+  })
+})
+
+describe('추천 목록', () => {
+  const cases: [string, number, string[]][] = [
+    ['/ㅕㄴ', 0, ['/usage', '/usage-credits']],
+    ['/칟ㅁㄱ', 0, ['/clear']],
+    ['/챙ㄷ-ㄱㄷ퍋ㅈ', 0, ['/code-review']],
+    ['/챙ㄷ-ㄱ댶ㄷㅈ', 0, ['/code-review']], // 오타: code-reovew
+    ['/ㅠㄱ먀', 0, ['/superpowers:brainstorming']],
+    ['/파일', 0, []],
+    ['/usage', 0, []],
+    ['/ㅕㄴㅁㅎㄷ', 3, []], // 문장 중간
+  ]
+
+  for (const [token, start, expected] of cases) {
+    test(`${token} (${start}번째 글자)`, async ($, on) => {
+      on('command.list', () => ({ value: COMMANDS }))
+      on('prompt.autocomplete', () => ({ suggestions: [] }))
+      const text = '가'.repeat(start) + token
+      const { suggestions } = await ($.prompt as unknown as Typed).autocomplete({ text, cursor: text.length, token, start })
+      expect(suggestions.map(row => row.text)).toEqual(expected)
+    })
+  }
+})
+
+describe('Enter', () => {
+  const submit = { wait: false, origin: { kind: 'composer' } } as const
+  const cases: [string, { ran?: string; filled?: string; sent?: string }][] = [
+    ['/ㅕㄴ', { ran: 'usage|' }],
+    ['/칟ㅁㄱ', { ran: 'clear|' }],
+    ['/챙ㄷ-ㄱㄷ퍋ㅈ 이거 봐줘', { ran: 'code-review|이거 봐줘' }],
+    ['/챙ㄷ-ㄱ댶ㄷㅈ', { filled: '/code-review' }], // 오타는 채우기만
+    ['/칟', { filled: '/clear' }], // 덜 친 clear는 채우기만
+    ['안녕하세요', { sent: '안녕하세요' }],
+    ['오늘 /ㅕㄴㅁㅎㄷ 알려줘', { sent: '오늘 /ㅕㄴㅁㅎㄷ 알려줘' }],
+    ['/ㅕㄴ 알려줘', { sent: '/ㅕㄴ 알려줘' }],
+    ['/파일 열어줘', { sent: '/파일 열어줘' }],
+  ]
+
+  for (const [text, expected] of cases) {
+    test(text, async ($, on) => {
+      const got: { ran?: string; filled?: string; sent?: string } = {}
+      const clock = mock.clock(on)
+      on('command.list', () => ({ value: COMMANDS }))
+      on('command.run', (_, e) => {
+        got.ran = `${e.command}|${e.args}`
+        return { text: '' }
+      })
+      on('prompt.fill', (_, e) => {
+        got.filled = e.text
+        return { isFilled: true }
+      })
+      on('prompt.submit', (_, e) => {
+        got.sent = e.text
+        return { text: e.text }
+      })
+      await $.prompt.submit({ text, ...submit })
+      await clock.advance(10)
+      expect(got).toEqual(expected)
+    })
+  }
+})
+
+describe('데스크톱 앱: 입력창 위 추천', () => {
+  const BAND = {
+    plugin: 'hanguel-fix',
+    surface: 'desktop',
+    component: 'AbovePrompt',
+    requestId: 'above-prompt',
+    props: {
+      hasSurvey: false,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 20,
+      bodyColumns: 80,
+      scroll: { offset: 0, bodyRows: 19 },
+      view: {},
+    },
+  } as const
+  const typing = (text: string) =>
+    ({ origin: { kind: 'composer' }, text: '', cursor: 0, start: 0, end: 0, inputText: text }) as const
+
+  test('조합 중인 글자도 읽고, 지우면 사라지고, 읽기를 멈춘다', async ($, on) => {
+    let box = ''
+    let reads = 0
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.read', () => {
+      reads++
+      return { value: { text: box, cursor: box.length } }
+    })
+    const ui = await $.ui.mount(BAND)
+    const edit = ($.prompt as unknown as Typed).edit
+
+    box = '안녕'
+    await edit(typing(box))
+    await clock.advance(1000)
+    expect(reads).toBe(0) // 일반 글은 읽지 않는다
+
+    // 앱이 알려주는 건 `/`까지. 그 뒤 조합 중인 글자는 직접 읽어야 보인다.
+    box = '/'
+    await edit(typing(box))
+    box = '/ㅕㄴ'
+    await clock.advance(130)
+    expect(await ui.find({ key: 'usage' })).toBeDefined()
+
+    box = ''
+    await clock.advance(130)
+    expect(await ui.find({ key: 'usage' })).toBeUndefined()
+    const before = reads
+    await clock.advance(2000)
+    expect(reads).toBe(before)
+  })
+
+  test('누르거나 번호를 붙이면 그 명령어가 채워진다', async ($, on) => {
+    let filled = ''
+    const clock = mock.clock(on)
+    on('command.list', () => ({ value: COMMANDS }))
+    on('prompt.edit', (_, e) => ({ text: e.inputText, cursor: e.inputText.length }))
+    on('prompt.fill', (_, e) => {
+      filled = e.text
+      return { isFilled: true }
+    })
+    const ui = await $.ui.mount(BAND)
+    const edit = ($.prompt as unknown as Typed).edit
+
+    await edit(typing('/ㅕㄴ'))
+    await clock.settle()
+    await ui.press({ key: 'usage' })
+    expect(filled).toBe('/usage')
+    expect(await ui.find({ key: 'usage' })).toBeUndefined()
+
+    expect((await edit(typing('/ㅕㄴ2'))).text).toBe('/usage-credits')
+    expect((await edit(typing('/ㅕㄴ9'))).text).toBe('/ㅕㄴ9')
+    await clock.settle()
+  })
+})
